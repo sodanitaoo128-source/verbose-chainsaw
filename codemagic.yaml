@@ -1,0 +1,125 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Build AeonConverter Unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "AeonConverter.xcodeproj"
+        XCODE_SCHEME: "AeonConverter"
+        APP_NAME: "AeonConverter"
+
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Prepare project files from repository root or ZIP
+        script: |
+          set -e
+
+          # The repository screenshot shows the Swift files directly in the root.
+          # XcodeGen expects them inside Sources/, so move them there when needed.
+          mkdir -p Sources
+          for swift_file in AeonConverterApp.swift ContentView.swift UnityConverterEngine.swift; do
+            if [ -f "$swift_file" ] && [ ! -f "Sources/$swift_file" ]; then
+              mv "$swift_file" "Sources/$swift_file"
+            fi
+          done
+
+          # If files are still missing, restore the complete project from a ZIP.
+          if [ ! -f "Sources/AeonConverterApp.swift" ] || [ ! -f "Sources/ContentView.swift" ] || [ ! -f "Sources/UnityConverterEngine.swift" ] || [ ! -f project.yml ] || [ ! -f Info.plist ]; then
+            echo "Some project files are missing. Searching for AeonConverter ZIP..."
+            ZIP_FILE=""
+            for candidate in "AeonConverter_Ready.zip" "AeonConverter.zip" "aeonconverter_ready.zip"; do
+              if [ -f "$candidate" ]; then ZIP_FILE="$candidate"; break; fi
+            done
+            if [ -z "$ZIP_FILE" ]; then
+              ZIP_FILE="$(find . -maxdepth 3 -type f -iname '*aeon*converter*.zip' -print -quit)"
+            fi
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: Sources directory is missing and no AeonConverter ZIP archive was found."
+              echo "Upload the contents of AeonConverter_Ready.zip to the repository root, or add the ZIP to the repository."
+              exit 1
+            fi
+            RESTORE_DIR="$(mktemp -d)"
+            unzip -q "$ZIP_FILE" -d "$RESTORE_DIR"
+            SOURCES_DIR="$(find "$RESTORE_DIR" -type d -name Sources -print -quit)"
+            PROJECT_DIR=""
+            if [ -n "$SOURCES_DIR" ]; then PROJECT_DIR="$(dirname "$SOURCES_DIR")"; fi
+            if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/project.yml" ] || [ ! -f "$PROJECT_DIR/Info.plist" ]; then
+              echo "ERROR: ZIP does not contain project.yml, Info.plist and Sources/."
+              exit 1
+            fi
+            cp -R "$PROJECT_DIR"/. .
+            rm -rf "$RESTORE_DIR"
+          fi
+          echo "Project files ready:"
+          ls -la
+          ls -la Sources
+
+      - name: Validate project files and generate Xcode project
+        script: |
+          set -e
+          test -f project.yml || { echo "ERROR: project.yml not found"; exit 1; }
+          test -f Info.plist || { echo "ERROR: Info.plist not found"; exit 1; }
+          test -d Sources || { echo "ERROR: Sources directory not found"; exit 1; }
+          test -f Sources/AeonConverterApp.swift || { echo "ERROR: App entry file not found"; exit 1; }
+          test -f Sources/ContentView.swift || { echo "ERROR: ContentView.swift not found"; exit 1; }
+          test -f Sources/UnityConverterEngine.swift || { echo "ERROR: UnityConverterEngine.swift not found"; exit 1; }
+
+          xcodegen generate
+          test -d "$XCODE_PROJECT" || { echo "ERROR: Xcode project generation failed"; exit 1; }
+
+      - name: Resolve Swift Package Dependencies
+        script: |
+          set -e
+          xcodebuild -resolvePackageDependencies \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME"
+
+      - name: Build unsigned iOS application
+        script: |
+          set -e
+          xcodebuild clean build \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            VALIDATE_PRODUCT=NO
+
+          APP_PATH="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "$APP_PATH" || { echo "ERROR: Built .app not found at $APP_PATH"; exit 1; }
+          test -f "$APP_PATH/${APP_NAME}" || { echo "ERROR: App executable not found"; exit 1; }
+
+      - name: Package unsigned IPA
+        script: |
+          set -e
+          APP_PATH="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          rm -rf Payload AeonConverter.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          /usr/bin/zip -qry AeonConverter.ipa Payload
+          test -s AeonConverter.ipa || { echo "ERROR: IPA packaging failed"; exit 1; }
+
+      - name: Verify IPA
+        script: |
+          set -e
+          unzip -l AeonConverter.ipa
+          echo "Unsigned IPA created: $(pwd)/AeonConverter.ipa"
+
+    artifacts:
+      - AeonConverter.ipa
+      - build/Build/Products/Release-iphoneos/*.app
+      - /tmp/xcodebuild_logs/*.log
+
