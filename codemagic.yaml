@@ -9,12 +9,12 @@ workflows:
           brew install xcodegen
       - name: Prepare Files & Generate Xcode Project
         script: |
+          rm -rf Sources
           mkdir -p Sources
-          find . -maxdepth 3 -name "*.swift" -exec cp -n {} Sources/ \;
-          if [ ! -f "Info.plist" ]; then
-            cat << 'EOF' > Info.plist
+          find . -maxdepth 3 -name "*.swift" -exec cp {} Sources/ \;
+          cat << 'EOF' > Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
           <plist version="1.0">
           <dict>
               <key>CFBundleExecutable</key>
@@ -40,7 +40,6 @@ workflows:
           </dict>
           </plist>
           EOF
-          fi
           xcodegen generate
       - name: Build Unsigned App
         script: |
@@ -53,14 +52,10 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            VALIDATE_PRODUCT=NO || true
+            VALIDATE_PRODUCT=NO
       - name: Package IPA
         script: |
           APP_PATH="build/Build/Products/Release-iphoneos/AeonConverter.app"
-          if [ ! -f "$APP_PATH/AeonConverter" ]; then
-            echo "Binary not found!"
-            exit 1
-          fi
           cp Info.plist "$APP_PATH/Info.plist"
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
