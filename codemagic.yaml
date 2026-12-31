@@ -1,0 +1,69 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Build AeonConverter IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen
+      - name: Prepare Files & Generate Xcode Project
+        script: |
+          mkdir -p Sources
+          find . -maxdepth 3 -name "*.swift" -exec cp -n {} Sources/ \;
+          if [ ! -f "Info.plist" ]; then
+            cat << 'EOF' > Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>AeonConverter</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.aeon.AeonConverter</string>
+              <key>CFBundleName</key>
+              <string>Aeon</string>
+              <key>CFBundleDisplayName</key>
+              <string>Aeon</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>UILaunchScreen</key>
+              <dict/>
+              <key>UIFileSharingEnabled</key>
+              <true/>
+              <key>LSSupportsOpeningDocumentsInPlace</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+          fi
+          xcodegen generate
+      - name: Build Unsigned App
+        script: |
+          xcodebuild clean build \
+            -project AeonConverter.xcodeproj \
+            -scheme AeonConverter \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            VALIDATE_PRODUCT=NO || true
+      - name: Package IPA
+        script: |
+          APP_PATH="build/Build/Products/Release-iphoneos/AeonConverter.app"
+          if [ ! -f "$APP_PATH/AeonConverter" ]; then
+            echo "Binary not found!"
+            exit 1
+          fi
+          cp Info.plist "$APP_PATH/Info.plist"
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -r AeonConverter.ipa Payload
+    artifacts:
+      - AeonConverter.ipa
