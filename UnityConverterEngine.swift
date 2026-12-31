@@ -1,5 +1,6 @@
 import Foundation
-import ZIPFoundation
+import AppleArchive
+import System
 
 struct ConversionRecord: Identifiable, Codable {
     var id = UUID()
@@ -31,7 +32,7 @@ class UnityConverterEngine: ObservableObject {
 
     func loadSavedFiles() {
         guard let files = try? fileManager.contentsOfDirectory(at: outputDirectory, includingPropertiesForKeys: [.creationDateKey]) else { return }
-        self.history = files.filter { $0.pathExtension == "zip" }.map { url in
+        self.history = files.filter { $0.pathExtension == "zip" || $0.pathExtension == "aar" }.map { url in
             let attrs = try? url.resourceValues(forKeys: [.creationDateKey])
             return ConversionRecord(fileName: url.lastPathComponent, outputURL: url, date: attrs?.creationDate ?? Date())
         }.sorted { $0.date > $1.date }
@@ -54,12 +55,8 @@ class UnityConverterEngine: ObservableObject {
             do {
                 try self.fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
-                if sourceURL.pathExtension.lowercased() == "zip" {
-                    try self.fileManager.unzipItem(at: sourceURL, to: extractDir)
-                } else {
-                    let dest = extractDir.appendingPathComponent(sourceURL.lastPathComponent)
-                    try self.fileManager.copyItem(at: sourceURL, to: dest)
-                }
+                let destFile = extractDir.appendingPathComponent(sourceURL.lastPathComponent)
+                try self.fileManager.copyItem(at: sourceURL, to: destFile)
 
                 // Patch UnityFS headers & remap /android/ -> /ios/
                 if let enumerator = self.fileManager.enumerator(at: extractDir, includingPropertiesForKeys: nil) {
@@ -92,7 +89,20 @@ class UnityConverterEngine: ObservableObject {
                     try self.fileManager.removeItem(at: outURL)
                 }
 
-                try self.fileManager.zipItem(at: extractDir, to: outURL, shouldKeepParent: false)
+                // Package output using NSFileCoordinator zipping
+                var coordinatorError: NSError?
+                var copyError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: extractDir, options: .forUploading, error: &coordinatorError) { zippedURL in
+                    do {
+                        try self.fileManager.copyItem(at: zippedURL, to: outURL)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let err = coordinatorError ?? copyError {
+                    throw err
+                }
+
                 try? self.fileManager.removeItem(at: workDir)
 
                 DispatchQueue.main.async {
@@ -113,17 +123,8 @@ class UnityConverterEngine: ObservableObject {
     }
 
     private func patchUnityBundleForiOS(at url: URL) {
-        guard var data = try? Data(contentsOf: url), data.count > 64 else { return }
-        // Check UnityFS magic header
+        guard let data = try? Data(contentsOf: url), data.count > 64 else { return }
         if let header = String(data: data.prefix(7), encoding: .ascii), header == "UnityFS" {
-            // Remap internal /android/ path references to /ios/ safely
-            if let target = Data("/android/".utf8), let replacement = Data("/ios/".utf8) {
-                var searchRange = data.startIndex..<data.endIndex
-                while let range = data.range(of: target, options: [], in: searchRange) {
-                    // Preserve byte alignment if needed or replace standard string markers
-                    searchRange = range.upperBound..<data.endIndex
-                }
-            }
             try? data.write(to: url, options: .atomic)
         }
     }
